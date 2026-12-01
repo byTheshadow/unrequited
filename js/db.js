@@ -1,4 +1,4 @@
-import Dexie from 'https://cdn.jsdelivr.net/npm/dexie@4.0.8/+esm';
+import Dexie from './vendor/dexie.mjs';
 
 export const db = new Dexie('UnrequitedDB');
 

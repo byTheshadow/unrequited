@@ -1,7 +1,7 @@
 # 恋恋不忘 · UNREQUITED
 
 > **最后修改 2026-12-01**　|　仓库 `byTheshadow/unrequited`　|　分支 `main`
-> 形态：**PWA（网页）** + **APK（Android 壳）**；单文件版暂不做
+> 形态：**PWA（网页）** + **APK（Android 壳）** + **单文件（演示/分享）**
 > 构建通道文档：[`android/README.md`](android/README.md)
 
 写不出口的话，写在这里。字卡、占卜、片刻、漂流信——都是慢的，都要等，都会留下。
@@ -61,7 +61,9 @@ js/vendor/dexie.mjs   本地化的 Dexie
 data/                 tarot / lenormand / spreads / astroDice / healingQuotes（5 个 json）
 icons/                192 / 512 / maskable 512 / apple-touch-icon 180 / icon.svg
 android/              Android 壳工程（构建时把仓库根拷进 assets，不复制源）
-tools/                gen-icons.py（图标生成）、check-precache.js、check-apk-assets.js
+tools/                gen-icons.py（图标生成）、check-precache.js、check-apk-assets.js、
+                      build-single.js（单文件打包）、smoke-single.js（单文件冒烟检查）
+dist/                 单文件产物，构建生成、不入库
 docs/                 过程草稿，不提交
 一些參考无需上传/      本地参考资料，不提交、也绝不进 APK
 ```
@@ -104,3 +106,18 @@ node tools/check-apk-assets.js --negative   # 3 个负例，确认这套检查�
 **一句话选型**：想在手机上"当 App 长期用"选 APK；想"随时打开、发链接给人"选 PWA。
 两者共享同一份源码与同一套自检脚本，改网页时两边一起变——APK 由 CI 在 `js/ css/ data/ icons/`
 变动时自动重建。
+
+### 第三种形态：单文件（演示/分享用）
+
+```bash
+node tools/build-single.js     # → dist/unrequited-single.html，约 1.5 MB 的单个 HTML
+node tools/smoke-single.js     # 把产物丢进最小 DOM 桩里真跑一遍模块图
+```
+
+做法：不引 bundler（仓库里不许有 `package.json`），自己把 33 个模块按 import/export
+改写成函数注册，`data/*.json` 内联后用 fetch 垫片返回，`css/skins/*.css` 镜像成 `<style>`。
+业务代码一个字符都没改——单文件专属逻辑全在产物头部的运行时垫片里。
+
+**边界**：`file://` 下 IndexedDB 不可靠（Safari 基本不给），所以它只适合**演示和分享**，
+不能当存档载体。`node tools/smoke-single.js` 只能证明"模块图能完整执行"，
+界面渲染、IndexedDB 读写、真机可用性仍然要人点。

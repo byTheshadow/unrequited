@@ -32,6 +32,7 @@ const path = require('path');
 const ROOT = path.dirname(__dirname);
 const OUT_DIR = path.join(ROOT, 'dist');
 const OUT_FILE = path.join(OUT_DIR, 'unrequited-single.html');
+const OUT_FILE_DEBUG = path.join(OUT_DIR, 'unrequited-single-debug.html');
 
 const ENTRIES = ['js/main.js', 'js/components/MusicPlayer.js'];
 const CSS_ORDER = [
@@ -460,6 +461,74 @@ function rewriteModule(rel, id, idOf) {
   return { code, exportsCount: getters.length, imports: head.length };
 }
 
+/* --------------------------------------------------------------------------
+ * 诊断面板：只在 --debug 时注入。
+ * 目的：单文件是拿给「不懂 F12」的人双击打开的，出错必须看得见。
+ * 它能回答两个问题：
+ *   1. 回复定时器到底有没有被排上（>1s 的 setTimeout 会被记下来）
+ *   2. 排上了之后是不是回调里抛错（error / unhandledrejection / console.error）
+ * ------------------------------------------------------------------------ */
+function diagRuntime() {
+  return `
+/* ---------- 诊断面板（--debug 专用，不进正式产物） ---------- */
+(function () {
+  var box = document.createElement('div');
+  box.id = '__diag';
+  box.style.cssText = 'position:fixed;left:0;right:0;bottom:0;max-height:44vh;overflow:auto;z-index:2147483647;'
+    + 'background:rgba(10,10,12,.95);color:#e8e8ea;padding:8px 10px;border-top:1px solid #444;'
+    + 'font:12px/1.55 ui-monospace,Consolas,Menlo,monospace;white-space:pre-wrap;';
+  var head = document.createElement('div');
+  head.textContent = '诊断面板（双击收起）· 复现问题后再截这个面板';
+  head.style.cssText = 'color:#9ad;margin-bottom:6px;font-weight:600;';
+  box.appendChild(head);
+  var logEl = document.createElement('div');
+  box.appendChild(logEl);
+
+  function add(kind, text) {
+    var line = document.createElement('div');
+    line.textContent = '[' + kind + '] ' + text;
+    line.style.color = kind === 'error' ? '#ff8a8a' : (kind === 'timer' ? '#8ad4ff' : '#c8c8cc');
+    logEl.appendChild(line);
+    box.scrollTop = box.scrollHeight;
+  }
+  window.__diag = add;
+
+  function mount() { try { document.body.appendChild(box); } catch (e) {} }
+  if (document.body) mount(); else document.addEventListener('DOMContentLoaded', mount);
+  box.addEventListener('dblclick', function () { box.style.display = 'none'; });
+
+  window.addEventListener('error', function (e) {
+    var where = e.filename ? ' @' + String(e.filename).split('/').pop() + ':' + e.lineno : '';
+    var st = e.error && e.error.stack ? '\\n' + String(e.error.stack).split('\\n').slice(0, 4).join('\\n') : '';
+    add('error', (e.message || 'error') + where + st);
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e.reason;
+    add('error', 'Promise 拒绝: ' + ((r && (r.message || r)) || String(r))
+      + (r && r.stack ? '\\n' + String(r.stack).split('\\n').slice(0, 4).join('\\n') : ''));
+  });
+
+  var origSetTimeout = window.setTimeout;
+  window.setTimeout = function (fn, delay) {
+    if (typeof delay === 'number' && delay >= 1000) {
+      add('timer', 'setTimeout ' + Math.round(delay / 1000) + 's 已排上');
+    }
+    return origSetTimeout.apply(window, arguments);
+  };
+
+  var origError = console.error, origWarn = console.warn;
+  console.error = function () {
+    try { add('error', Array.prototype.join.call(arguments, ' ')); } catch (x) {}
+    return origError.apply(console, arguments);
+  };
+  console.warn = function () {
+    try { add('warn', Array.prototype.join.call(arguments, ' ')); } catch (x) {}
+    return origWarn.apply(console, arguments);
+  };
+})();
+`;
+}
+
 /* ==========================================================================
  * 5. 组装 HTML
  * ========================================================================== */
@@ -469,7 +538,8 @@ function jsonForInline(value) {
   return JSON.stringify(value).replace(/<\/script/gi, '<\\/script');
 }
 
-function build() {
+function build(opts) {
+  const debug = !!(opts && opts.debug);
   const { graph, order } = modGraph();
   const idOf = {};
   order.forEach((rel, i) => { idOf[rel] = i; });
@@ -597,6 +667,7 @@ ${css}
   <script>
 (function () {
 'use strict';
+${debug ? diagRuntime() : ''}
 ${runtime}
 ${parts.join('\n\n')}
 
@@ -610,10 +681,11 @@ __req(${idOf[ENTRIES[1]]});
 `;
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  fs.writeFileSync(OUT_FILE, out, 'utf8');
+  const target = debug ? OUT_FILE_DEBUG : OUT_FILE;
+  fs.writeFileSync(target, out, 'utf8');
   report.bytes = Buffer.byteLength(out, 'utf8');
 
-  return { html: out, report, count: order.length };
+  return { html: out, report, count: order.length, file: target, debug };
 }
 
 /* ==========================================================================
@@ -651,9 +723,10 @@ function verify(html) {
  * ========================================================================== */
 
 function main() {
+  const debug = process.argv.indexOf('--debug') !== -1;
   let built;
   try {
-    built = build();
+    built = build({ debug });
   } catch (e) {
     console.error('打包失败：' + e.message);
     process.exit(1);
@@ -662,10 +735,11 @@ function main() {
   const problems = verify(built.html);
   const r = built.report;
 
+  console.log('  模式：' + (debug ? 'DEBUG（带诊断面板）' : '正式'));
   console.log('  模块：' + built.count + ' 个（含入口 2 个）');
   console.log('  import 改写：' + r.imports + ' 条 / export getter：' + r.exports + ' 个');
   console.log('  CSS：' + CSS_ORDER.length + ' 个 / data：' + DATA_FILES.length + ' 个 / skin：' + r.skins + ' 个');
-  console.log('  产物：dist/unrequited-single.html  ' + (r.bytes / 1024).toFixed(0) + ' KB');
+  console.log('  产物：' + path.relative(ROOT, built.file).replace(/\\/g, '/') + '  ' + (r.bytes / 1024).toFixed(0) + ' KB');
 
   if (problems.length) {
     console.error('\nFAIL —— ' + problems.length + ' 个问题：');

@@ -16,7 +16,13 @@
 
 关于 maskable：按「非黑像素到内容中心的最大距离」缩放，让最远的像素落进安全圆内。
 
-运行：python tools/gen-icons.py [--sheet 输出路径.png]
+APK 阶段追加的 Android 产物（--android，输出到 android/app/src/main/res）：
+  mipmap-{m,h,xh,xxh,xxxh}dpi/ic_launcher.png         48/72/96/144/192  传统图标
+  mipmap-{...}dpi/ic_launcher_round.png               同上，已圆形裁切
+  drawable-{...}dpi/ic_launcher_foreground.png        108/162/216/324/432  自适应前景（透明底）
+  自适应背景色在 res/values/colors.xml 的 ic_launcher_background，遮罩定义在 mipmap-anydpi-v26/
+
+运行：python tools/gen-icons.py [--sheet 输出路径.png] [--android] [--android-sheet 输出路径.png]
 """
 
 import argparse
@@ -40,6 +46,23 @@ CONTENT_THRESHOLD = 18     # 低于它的算背景黑，不参与 maskable 的�
 MASKABLE_SAFE_RADIUS = 0.38
 FONT_PATH = r'C:\Windows\Fonts\msyh.ttc'
 FONT_INDEX = 0
+
+# ---------------- Android 产物（APK 阶段，--android） ----------------
+ANDROID_RES = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'res')
+# (密度限定符, 传统图标边长, 自适应图标前景边长) —— 自适应画布固定 108dp
+ANDROID_DENSITIES = [
+    ('mdpi', 48, 108),
+    ('hdpi', 72, 162),
+    ('xhdpi', 96, 216),
+    ('xxhdpi', 144, 324),
+    ('xxxhdpi', 192, 432),
+]
+# 自适应图标的安全区是中心 72dp / 画布 108dp（= 66.7%）。内容按「外接圆」收到 66%，
+# 这样 Pixel 的圆形遮罩与部分国产 ROM 的方形遮罩都不会切到月亮。
+# 注意是外接圆直径，不是包围盒边长：弯月的最远像素落在包围盒角附近，
+# 按包围盒缩到 66% 时实测最远像素到中心已达 0.39×画布（安全区半径只有 0.333×），
+# 圆形遮罩一定会切掉月牙外缘。详见 adaptive_foreground()。
+ADAPTIVE_CONTENT_RATIO = 0.66
 
 
 # --------------------------------------------------------------------------
@@ -108,8 +131,12 @@ def sd(px, py, ox, oy):
     return (ox + px) * SS, (oy + py) * SS
 
 
-def redraw_from_svg():
-    """按 icons/icon.svg 重绘，返回 RGB 母图（D×D）。"""
+def redraw_art(with_wordmark=True):
+    """按 icons/icon.svg 重绘，返回透明底的 RGBA 图层（D×D）。
+
+    「图层」与「合成」分开是因为 Android 自适应图标的前景必须是透明底、
+    且只要「弯月 + 三个小点」（字标在外圈会被裁掉），所以那一层要单独拿得到。
+    """
     art = Image.new('RGBA', (D, D), (0, 0, 0, 0))
 
     def paint(mask, cx, cy, opacity):
@@ -134,7 +161,7 @@ def redraw_from_svg():
         paint(dot, 0, 0, op)
 
     # 字标「恋恋不忘」：serif 42px、字距 10、基线 y=440、透明度 0.6
-    if os.path.exists(FONT_PATH):
+    if with_wordmark and os.path.exists(FONT_PATH):
         font = ImageFont.truetype(FONT_PATH, int(round(42 * SS)), index=FONT_INDEX)
         text = '恋恋不忘'
         spacing = 10 * SS
@@ -147,12 +174,22 @@ def redraw_from_svg():
             pen.text((cursor, 440 * SS), ch, font=font, fill=255, anchor='ls')
             cursor += w + spacing
         paint(text_mask, 0, 0, 0.6)
-    else:
+    elif with_wordmark:
         print('  ! 找不到 %s，跳过字标' % FONT_PATH)
 
-    canvas = Image.new('RGB', (D, D), BG)
+    return art
+
+
+def compose_on_bg(art, bg=BG):
+    """把透明底图层合到纯色背景上，返回 RGB。"""
+    canvas = Image.new('RGB', art.size, bg)
     canvas.paste(art, (0, 0), art)
     return canvas
+
+
+def redraw_from_svg():
+    """按 icons/icon.svg 重绘，返回 RGB 母图（D×D）。"""
+    return compose_on_bg(redraw_art(True))
 
 
 def load_master():
@@ -243,9 +280,175 @@ def make_sheet(image, geo, path):
     print('对照图：%s' % path)
 
 
+# --------------------------------------------------------------------------
+# Android 图标（--android）：传统 mipmap + 自适应前景
+# --------------------------------------------------------------------------
+def to_circle(image, bg=BG):
+    """圆形裁切，圆外填底色。
+
+    用于 legacy 的 ic_launcher_round.png：少数桌面把 roundIcon 当「已经是圆的图」
+    直接显示、不自己裁，所以这一张要自己裁好。
+    """
+    size = image.size[0]
+    mask = Image.new('L', (size, size), 0)
+    ImageDraw.Draw(mask).ellipse([0, 0, size - 1, size - 1], fill=255)
+    out = Image.new('RGB', (size, size), bg)
+    out.paste(image, (0, 0), mask)
+    return out
+
+
+def art_geometry(art):
+    """按 alpha 通道求 (包围盒, 中心, 最远内容像素到中心的距离)，单位是图层像素。"""
+    alpha = art.getchannel('A')
+    mask = alpha.point(lambda v: 255 if v > 8 else 0)
+    box = mask.getbbox()
+    if not box:
+        raise SystemExit('前景图层里找不到任何内容（全透明？）')
+
+    px = mask.load()
+    cx = (box[0] + box[2] - 1) / 2.0
+    cy = (box[1] + box[3] - 1) / 2.0
+    far = 0.0
+    for y in range(box[1], box[3]):
+        for x in range(box[0], box[2]):
+            if px[x, y]:
+                d = math.hypot(x - cx, y - cy)
+                if d > far:
+                    far = d
+    return box, (cx, cy), far
+
+
+def adaptive_foreground(art, size, ratio=ADAPTIVE_CONTENT_RATIO):
+    """透明底前景层：内容的「外接圆」缩到画布 ratio，居中摆。
+
+    按外接圆而不是包围盒，是因为弯月的最远像素在包围盒角附近：按包围盒缩到
+    66% 时最远像素到中心约 0.39×画布，超出安全区半径 0.333×，圆形遮罩会切到月亮。
+    按外接圆缩 => 最远像素正好落在 0.33×画布，安全区内。
+    """
+    _, (cx, cy), far = art_geometry(art)
+    if far <= 0:
+        raise SystemExit('前景图层里找不到任何内容（全透明？）')
+
+    scale = (size * ratio / 2.0) / far
+    w, h = art.size
+    scaled = art.resize(
+        (max(1, int(round(w * scale))), max(1, int(round(h * scale)))), Image.LANCZOS
+    )
+    canvas = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+    canvas.paste(scaled, (
+        int(round(size / 2.0 - cx * scale)),
+        int(round(size / 2.0 - cy * scale)),
+    ), scaled)
+    return canvas
+
+
+def adaptive_composite(art, size, bg=BG):
+    """把前景合到背景色上，就是启动器里看到的样子。"""
+    fg = adaptive_foreground(art, size)
+    canvas = Image.new('RGB', (size, size), bg)
+    canvas.paste(fg, (0, 0), fg)
+    return canvas
+
+
+def write_android_icons(master, art):
+    """写 android/app/src/main/res 下的全部图标 PNG。"""
+    if not os.path.isdir(ANDROID_RES):
+        raise SystemExit('找不到 %s —— 先建 android/ 骨架（T1）' % ANDROID_RES)
+
+    written = 0
+    for qual, legacy_px, fg_px in ANDROID_DENSITIES:
+        mip = os.path.join(ANDROID_RES, 'mipmap-' + qual)
+        drw = os.path.join(ANDROID_RES, 'drawable-' + qual)
+        os.makedirs(mip, exist_ok=True)
+        os.makedirs(drw, exist_ok=True)
+
+        square = plain(master, legacy_px)
+        square.save(os.path.join(mip, 'ic_launcher.png'), optimize=True)
+        to_circle(square).save(os.path.join(mip, 'ic_launcher_round.png'), optimize=True)
+
+        fg = adaptive_foreground(art, fg_px)
+        fg.save(os.path.join(drw, 'ic_launcher_foreground.png'), optimize=True)
+
+        print('  %-8s legacy %3dpx + round %3dpx / 前景 %3dpx' % (qual, legacy_px, legacy_px, fg_px))
+        written += 3
+
+    print('Android 图标：%d 个 PNG 已写入 %s'
+          % (written, os.path.relpath(ANDROID_RES, ROOT).replace('\\', '/')))
+
+
+def _mask_shape(image, style):
+    """按圆形 / 方圆角 / 方形裁切，垫在灰底上看效果。"""
+    size = image.size[0]
+    mask = Image.new('L', (size, size), 0)
+    md = ImageDraw.Draw(mask)
+    if style == 'circle':
+        md.ellipse([0, 0, size - 1, size - 1], fill=255)
+    elif style == 'squircle':
+        md.rounded_rectangle([0, 0, size - 1, size - 1], radius=int(size * 0.28), fill=255)
+    else:
+        md.rectangle([0, 0, size - 1, size - 1], fill=255)
+    cell = Image.new('RGB', (size, size), (60, 60, 60))
+    cell.paste(image, (0, 0), mask)
+    return cell
+
+
+def _safe_zone_guide(art, size):
+    """安全区标尺：绿圈 = 中心 72dp 安全区，红框 = 66% 内容框。"""
+    img = adaptive_composite(art, size)
+    draw = ImageDraw.Draw(img)
+    c = size / 2.0
+    r_safe = size * (72.0 / 108.0) / 2.0
+    r_content = size * ADAPTIVE_CONTENT_RATIO / 2.0
+    w = max(1, size // 120)
+    draw.ellipse([c - r_safe, c - r_safe, c + r_safe, c + r_safe], outline=(0, 200, 120), width=w)
+    draw.ellipse([c - r_content, c - r_content, c + r_content, c + r_content], outline=(220, 90, 90), width=w)
+    return img
+
+
+def make_android_sheet(master, art, path):
+    """Android 图标对照图：传统图与自适应图在三种遮罩下的样子 + 安全区标尺。"""
+    styles = ['circle', 'squircle', 'square']
+    plan = [
+        ('自适应', 'adaptive', 216),
+        ('传统', 'legacy', 216),
+        ('自适应 1x', 'adaptive', 108),
+        ('传统 1x', 'legacy', 108),
+        ('安全区', 'guide', 216),
+    ]
+    pad = 18
+    cell_w = 216 + pad * 2
+    cell_h = cell_w + 22
+    sheet = Image.new('RGB', (cell_w * len(styles), cell_h * len(plan)), (24, 24, 24))
+    draw = ImageDraw.Draw(sheet)
+    try:
+        label_font = ImageFont.truetype(FONT_PATH, 13, index=FONT_INDEX)
+    except Exception:
+        label_font = ImageFont.load_default()
+
+    for col, style in enumerate(styles):
+        for row, (label, kind, size) in enumerate(plan):
+            if kind == 'adaptive':
+                icon = _mask_shape(adaptive_composite(art, size), style)
+            elif kind == 'legacy':
+                icon = _mask_shape(plain(master, size), style)
+            else:
+                icon = _safe_zone_guide(art, size)
+            x = col * cell_w + (cell_w - size) // 2
+            y = row * cell_h + (cell_w - size) // 2
+            sheet.paste(icon, (x, y))
+            draw.text((col * cell_w + 8, row * cell_h + cell_w + 4),
+                      '%s · %s %dpx' % (style, label, size), font=label_font, fill=(190, 190, 190))
+    sheet.save(path)
+    print('Android 对照图：%s' % path)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--sheet', default=None, help='额外输出一张裁切对照图')
+    ap.add_argument('--android', action='store_true',
+                    help='同时生成 Android 图标：mipmap-*/drawable-* 下的 PNG')
+    ap.add_argument('--android-sheet', default=None,
+                    help='Android 图标对照图路径，默认 docs/android-icon-sheet.png')
     args = ap.parse_args()
 
     image = load_master()
@@ -272,6 +475,17 @@ def main():
 
     if args.sheet:
         make_sheet(image, geo, args.sheet)
+
+    if args.android:
+        # 自适应前景必须透明底、且只要「弯月 + 三个小点」（字标在外圈会被遮罩切掉），
+        # 这一层只有矢量几何画得出来，所以始终从 icons/icon.svg 重绘，不用母图。
+        art = redraw_art(with_wordmark=False)
+        write_android_icons(image, art)
+        sheet_path = args.android_sheet or os.path.join(ROOT, 'docs', 'android-icon-sheet.png')
+        sheet_dir = os.path.dirname(sheet_path)
+        if sheet_dir:
+            os.makedirs(sheet_dir, exist_ok=True)
+        make_android_sheet(image, art, sheet_path)
 
 
 if __name__ == '__main__':

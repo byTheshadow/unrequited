@@ -41,7 +41,11 @@ jobs:
       - name: 资产清单自检
         run: node tools/check-apk-assets.js
 
+      # 这一步把签名模式同时写进 step output：artifact 名字里会带上 release / debug。
+      # 这样「这次到底有没有用上 release 签名」在 Actions 页面和 API 上都能直接看到，
+      # 不需要登录去翻日志 —— 之前正是因为看不到，才一直无法确认。
       - name: 准备签名（有 secret 用 release，没有则 debug）
+        id: sign
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
@@ -49,9 +53,11 @@ jobs:
             printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/unrequited.jks"
             echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/unrequited.jks" >> "$GITHUB_ENV"
             echo "SIGNING=release" >> "$GITHUB_ENV"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
             echo "使用 release 签名（secret 已配置）"
           else
             echo "SIGNING=debug" >> "$GITHUB_ENV"
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
             echo "::warning::没有 ANDROID_KEYSTORE_B64，本次是 debug 签名，只能验证构建，不能覆盖升级"
           fi
 
@@ -94,7 +100,8 @@ jobs:
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
-          name: unrequited-apk
+          # 名字里带签名模式：unrequited-apk-release / unrequited-apk-debug
+          name: unrequited-apk-${{ steps.sign.outputs.mode }}
           path: |
             out/*.apk
             out/build-info.txt

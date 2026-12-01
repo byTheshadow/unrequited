@@ -14,7 +14,7 @@
 | 构建命令 | `gradle -p android --no-daemon --stacktrace assembleRelease` |
 | 工具链 | ubuntu-latest + JDK 17 (temurin) + Gradle 8.9 + AGP 8.7.3 |
 | 产物路径 | `android/app/build/outputs/apk/release/app-release.apk` |
-| 下载 | Actions 运行页面的 artifact **`unrequited-apk`**（含 `build-info.txt`） |
+| 下载 | Actions 运行页面的 artifact **`unrequited-apk-release`**（配了 secret）或 **`unrequited-apk-debug`**（没配）—— 名字里直接标出签名模式，`-release` 才是能覆盖升级的包；都含 `build-info.txt` |
 | 包名 | `com.bytheshadow.unrequited` |
 | SDK | compileSdk 35 / minSdk 24 / targetSdk 35 |
 

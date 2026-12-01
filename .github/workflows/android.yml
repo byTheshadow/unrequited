@@ -1,0 +1,102 @@
+name: android
+
+# APK 阶段：网页资产在构建时拷进 assets，产物只有 app-release.apk。
+# 这里没有 Gradle wrapper（与参考壳一致），Gradle 版本由 setup-gradle 指定为 8.9，
+# 因为 AGP 8.7.3 不支持 Gradle 9.x。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'js/**'          # 网页一改，APK 也跟着重建
+      - 'css/**'
+      - 'data/**'
+      - 'icons/**'
+      - 'index.html'
+      - 'manifest.json'
+      - 'tools/check-apk-assets.js'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      # 先验清单再编译：sw.js 混进 assets、data/*.json 漏拷这种事，
+      # 在 gradle 之前几秒钟就能抓住，比等十分钟构建完再发现划算。
+      - name: 资产清单自检
+        run: node tools/check-apk-assets.js
+
+      - name: 准备签名（有 secret 用 release，没有则 debug）
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/unrequited.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/unrequited.jks" >> "$GITHUB_ENV"
+            echo "SIGNING=release" >> "$GITHUB_ENV"
+            echo "使用 release 签名（secret 已配置）"
+          else
+            echo "SIGNING=debug" >> "$GITHUB_ENV"
+            echo "::warning::没有 ANDROID_KEYSTORE_B64，本次是 debug 签名，只能验证构建，不能覆盖升级"
+          fi
+
+      - name: 构建 APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: gradle -p android --no-daemon --stacktrace assembleRelease
+
+      - name: 收集产物并核对签名
+        run: |
+          set -e
+          mkdir -p out
+          find android/app/build/outputs/apk -name '*.apk' -exec cp {} out/ \;
+
+          APKSIGNER=$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          echo "apksigner: $APKSIGNER"
+          ls -l out
+
+          CERT=$(mktemp)
+          for f in out/*.apk; do
+            echo "== $f"
+            "$APKSIGNER" verify --print-certs "$f" | tee "$CERT" | grep -E "Signer #1 certificate (DN|SHA-256)" || true
+            # 配了 keystore 却出 debug 签名，说明 secret 没生效 —— 直接失败，别把这种包发出去
+            if [ "$SIGNING" = "release" ] && grep -q "CN=Android Debug" "$CERT"; then
+              echo "::error::已配置 keystore secret，但产物仍是 debug 签名"
+              exit 1
+            fi
+          done
+
+          {
+            echo "commit: ${GITHUB_SHA}"
+            echo "signing: ${SIGNING}"
+            echo "version: $(grep versionName android/version.properties)"
+            echo "versionCode: $(grep versionCode android/version.properties)"
+            grep "Signer #1 certificate SHA-256" "$CERT" || true
+          } > out/build-info.txt
+          cat out/build-info.txt
+
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: unrequited-apk
+          path: |
+            out/*.apk
+            out/build-info.txt
+          if-no-files-found: error
+          retention-days: 30

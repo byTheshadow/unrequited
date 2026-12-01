@@ -7,6 +7,9 @@ android/local.properties
 *.jks
 *.keystore
 
+# ---------- 单文件产物（tools/build-single.js 生成，不入库） ----------
+dist/
+
 # ---------- 本地遗留物 ----------
 # 参考资料目录：只在本地存在（中文目录名），绝不能进版本库、也绝不能打进 APK
 一些參考无需上传/

@@ -40,7 +40,7 @@ var DATA_JSON = [
   'data/spreads.json'
 ];
 
-var FORBIDDEN_PREFIXES = ['android/', 'tools/', 'docs/', '.git/', '一些參考无需上传/'];
+var FORBIDDEN_PREFIXES = ['android/', 'tools/', 'docs/', 'dist/', '.git/', '一些參考无需上传/'];
 
 /* 这些目录不参与遍历（.git 太大），但必须被排除规则覆盖到 */
 var WALK_SKIP = ['.git'];

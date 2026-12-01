@@ -31,6 +31,7 @@ val copyWebAssets = tasks.register<Copy>("copyWebAssets") {
         "docs/**",                 // 不提交的草稿
         "一些參考无需上传/**",       // 中文目录名，只在本地存在，绝不许打进包
         "tools/**",                // 检查脚本与图标生成器，网页不加载
+        "dist/**",                 // 单文件产物，网页不加载
         "keepalive-v3.html",       // 根目录遗留文件
         "README.md",
         "sw.js",                   // 铁律 2.3：WebView 里的 SW 只会吃旧缓存

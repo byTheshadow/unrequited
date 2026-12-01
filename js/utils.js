@@ -180,7 +180,13 @@ export function readFileAsText(file) {
 }
 
 export function downloadJSON(filename, data) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const text = JSON.stringify(data, null, 2);
+  // Android 壳里没有 a[download]，交给宿主拉系统「保存到」对话框；浏览器里这个分支不成立，行为一字不变
+  if (window.UnrequitedAndroid && typeof window.UnrequitedAndroid.saveJson === 'function') {
+    window.UnrequitedAndroid.saveJson(filename, text);
+    return;
+  }
+  const blob = new Blob([text], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = filename;

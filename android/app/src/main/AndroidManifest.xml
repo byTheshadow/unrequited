@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 网页资产走 WebViewAssetLoader，不需要网络；但占卜 AI、音乐搜索、
+         GitHub 备份这三个外部接口都是 https 请求，所以必须声明 INTERNET。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- allowBackup=false + fullBackupContent=false：不让系统的备份机制把
+         WebView 的 IndexedDB 抄到别处（那是用户资产，只属于这台设备）。
+         usesCleartextTraffic=false：三个外部接口全是 https。 -->
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:usesCleartextTraffic="false"
+        android:theme="@style/AppTheme">
+
+        <!-- configChanges 全接管：旋转、深色模式、字体缩放都不重载页面，
+             否则聊天页正在等的那条讯息会被打断。 -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

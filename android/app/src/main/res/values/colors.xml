@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#f4f4f2</color>
+    <color name="ink">#0b0b0d</color>
+    <!-- 自适应图标的背景色：与 icons/icon.svg 的底色一致 -->
+    <color name="ic_launcher_background">#0a0a0a</color>
+</resources>

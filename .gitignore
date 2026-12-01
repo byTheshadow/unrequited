@@ -1,0 +1,14 @@
+# ---------- Android 构建产物与密钥（铁律 2.4：一律不提交） ----------
+android/build/
+android/app/build/
+android/.gradle/
+android/local.properties
+*.apk
+*.jks
+*.keystore
+
+# ---------- 本地遗留物 ----------
+# 参考资料目录：只在本地存在（中文目录名），绝不能进版本库、也绝不能打进 APK
+一些參考无需上传/
+keepalive-v3.html
+docs/
